@@ -10,7 +10,8 @@ Quatre métriques, chacune exprimée en pourcentage de la part équitable (100 %
 Une ligne vide ne compte pas, ni une ligne dont seuls les espaces changent : reformater
 n'est pas écrire. Un commit compte au plus 1000 lignes (--max-lines).
 
-Une frise montre les lignes ± de chaque élève, du premier au dernier commit de l'équipe.
+Une frise montre les lignes ± de chaque élève, de --since à --until, ou à défaut du premier
+au dernier commit de l'équipe.
 
 Les faux merges (un seul parent, message « Merge branch … ») sont exclus comme les
 vrais : leur diff contient le travail des autres.
@@ -33,7 +34,7 @@ import math
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 DEFAULT_BRANCHES = ("main", "dev")
@@ -100,6 +101,12 @@ def resolve_refs(repo, branches):
             if ref not in refs and ref_exists(repo, ref):
                 refs.append(ref)
     return refs
+
+
+def parse_date(repo, option, value):
+    """Date d'une option --since ou --until, lue comme git log la lit (ex. « 2 weeks ago »)."""
+    out = git(repo, "rev-parse", f"--{option}={value}").strip()
+    return datetime.fromtimestamp(int(out.split("=", 1)[1])).date()
 
 
 def patch_path(field):
@@ -336,20 +343,26 @@ def percent(ratio):
     return f"{ratio * 100:.0f} %"
 
 
-def print_timeline(students, dates, width):
-    """Frise des lignes ± de chaque élève, du premier au dernier commit de l'équipe.
+def print_timeline(students, dates, width, since=None, until=None):
+    """Frise des lignes ± de chaque élève, de since à until (dates), ou à défaut du premier
+    au dernier commit de l'équipe.
 
     Une case vaut un jour, ou plusieurs si la période dépasse TIMELINE_CELLS jours.
     La hauteur est logarithmique et commune à l'équipe : · = rien, █ = la case la plus chargée.
     """
-    first, last = date.fromisoformat(min(dates)), date.fromisoformat(max(dates))
+    first = since or date.fromisoformat(min(dates))
+    last = max(until or date.fromisoformat(max(dates)), first)
     span = (last - first).days + 1
     size = math.ceil(span / TIMELINE_CELLS)
+    count = math.ceil(span / size)
     cells = {}
     for s in students:
-        cells[id(s)] = [0] * math.ceil(span / size)
+        cells[id(s)] = [0] * count
         for day, lines in s["timeline"].items():
-            cells[id(s)][(date.fromisoformat(day) - first).days // size] += lines
+            # git log filtre selon la date du commit, la frise suit la date d'auteur :
+            # un commit dont l'auteur est hors période va dans la case du bord
+            index = (date.fromisoformat(day) - first).days // size
+            cells[id(s)][min(max(index, 0), count - 1)] += lines
     peak = max((v for row in cells.values() for v in row), default=0)
 
     def level(v):
@@ -417,7 +430,7 @@ def print_report(students, totals, unknown, sources, args):
         print(row)
 
     if totals["dates"]:
-        print_timeline(ranked, totals["dates"], width)
+        print_timeline(ranked, totals["dates"], width, totals.get("since"), totals.get("until"))
 
     with_ai =sorted((s for s in students if s["ai"]), key=lambda s: -s["ai"])
     if with_ai:
@@ -520,6 +533,9 @@ Exemples :
         print_identities(students, unknown)
         return
     totals["fake_merges"] = fake_merges
+    repo = Path(args.repos[0]).expanduser()
+    totals["since"] = args.since and parse_date(repo, "since", args.since)
+    totals["until"] = args.until and parse_date(repo, "until", args.until)
     print_report(students, totals, unknown, sources, args)
 
 
